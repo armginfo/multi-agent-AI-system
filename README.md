@@ -4,6 +4,8 @@ CSIP is a hierarchical, multi-agent AI platform that helps health insurance cust
 
 The repository contains the full platform (agents, security controls, data layer, observability, Docker Swarm deployment and a web app) plus standalone learning examples in `chapter3/` through `chapter5/`.
 
+**First Ubuntu exercise** · [Check the five agent teams offline and explore the Packt engineering appendices](docs/multi-agent-ai-engineering/README.md). The exercise uses Python only and requires no API key.
+
 ---
 
 ## What's new
