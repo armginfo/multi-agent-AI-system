@@ -4,6 +4,8 @@ Use this file with any assistant. Give it the text explicitly if the assistant c
 
 > Resume CSIP from this file. In plain English, tell me what we proved, what is still open and why. Ask me to predict the result, give me one short local check, then wait for my non-sensitive output. At a break, propose the next journal entry.
 
+[Read the architecture history](#how-the-architecture-evolved) · [See where a request stops](#where-the-practice-request-stops)
+
 ## Project journal
 
 ### J007 | 2026-12-23 | Needs verification
@@ -89,6 +91,67 @@ git -C source rev-parse --short HEAD
 ls practice/{tracing,insurance_agent_v2,insurance_agent_v3,insurance_agent_v4,test_validation_span}.py
 ```
 
+## How the architecture evolved
+
+We built two related exercises. The first taught routing and evidence. The second calculated a payment. V2, V3 and V4 describe the payment code. Each row starts with an observed limit and ends with a way to check the change.
+
+### From a question to a supported answer
+
+| Stage | Limitation we saw | Design change | Evidence and remaining limit |
+|---|---|---|---|
+| 1. Contracts | The cards listed 5 teams, 25 skills and 23 tools. Would a real question reach the right team? | Start with a scripted router and synthetic lookups in practice.py. This gives a predictable baseline. | The combined question needed Member and Claims. With both sources available it returned $15 and Pending. The route was scripted. J001–J002. |
+| 2. Local routing | A script knew the example in advance. When asked for team names, Mistral invented Team A and Team B and even reported a paid claim without evidence. | Let Mistral, served locally by Ollama, classify intent. Let Python map allowed labels to teams. Look up the facts separately. | The revised router passed 3 original routes and 6 new questions. The partial case stayed INCOMPLETE. J001. |
+| 3. Evidence checks | The correct team and a valid source could still leave the claim status empty. | Check the required field as well as the source. Keep the supported visit estimate and withhold the missing status. | G1 caught a null status. G2 first failed on empty and whitespace-only text. The corrected tests passed. J002. |
+| 4. Evaluation | The model chose claims for an active-coverage question. The label was allowed, so the format check passed. | Score the meaning separately. Test new wording and score ambiguous or out-of-scope requests separately. | A prompt revision moved the development score from 5/6 to 6/6. Only 7/9 ordinary holdout routes passed. J003. |
+| 5. Tool choice | Deductible and copay both route to Member. A correct team can still call the wrong tool. | In a separate mock exercise, compare the proposed intent with a confirmed intent before selecting a tool. | The mismatch requested clarification. Only get_deductible ran for the matching proposal. This was a teaching example. |
+
+### From a model reply to a checked payment
+
+| Stage | Limitation we saw | Design change | Evidence and remaining limit |
+|---|---|---|---|
+| 6. Payment calculation | On R01, Mistral returned valid JSON but the two payments added to $8,080 on a $5,000 bill. DeepSeek hit the token limit. | Give arithmetic to a deterministic Python calculator. Use the model for language understanding. | The calculator matched 5/5 expected fields. Repeating one case 1,000 times showed consistency on that case only. J004. |
+| 7. V2 · Verify inputs | Even a correct formula produces the wrong answer when the model extracts a wrong amount. | V2 checks intent, types, ranges and exact agreement with confirmed terms before calling calculate_payment. | A proposed $8,500 versus a confirmed $8,000 stopped calculation. Matching R02 terms produced $1,920 and $6,080. J005, J007. |
+| 8. V3 · Check access | Matching numbers alone cannot establish who may see the case. | V3 checks the supplied session identity and requested member before lookup. It calls V2 only after a record is found. | Guest and cross-member tests made zero database, model and tool calls. The lab supplies the session identity. It does not implement a login service. J005. |
+| 9. V4 · Find the case | An in-memory record did not demonstrate persistence or that a case belongs to a particular member. | V4 supplies a SQLite lookup scoped to member and case. V3 still decides whether the lookup may run. | Six V4 tests passed. A missing case stopped after one lookup. Live practice R02 returned the expected split. J005. |
+| 10. Output validation | A mocked calculator returned $1,000 and $7,000. The amounts balanced, but the customer share was wrong. The app initially returned COMPLETE. | Check the calculator result in V2 before releasing it. The lookup and access rules stay in place. | The incorrect response was blocked after one tool call. The valid result passed. The combined regression suite passed 11 tests. J005. |
+| 11. Tracing · Step 16B | A database error, a refused model connection and a rejected input can all end in REVIEW. Which operation stopped the request? | Link each operation to the request trace. Save a safe reason and the actual call count. Keep customer values out of traces. | Database and model failure spans passed. The server test found no input_validation span. Patch verification is open at J007. Calculator tracing follows. |
+
+### Where the practice request stops
+
+V4, V3 and V2 are Python modules inside one practice application. V4 passes a lookup function to V3. That function reads SQLite only when V3 calls it after the access check. Ollama runs Mistral locally. The calculator is a Python function. This path has no live MCP or agent-to-agent call.
+
+```mermaid
+flowchart TD
+  A["V4 receives the request"] --> B{"V3 checks access"}
+  B -->|Guest| G["LOGIN_REQUIRED"]
+  B -->|Other member| D["ACCESS_DENIED"]
+  B -->|Own record| C{"V4 looks up the case in SQLite"}
+  C -->|Missing or failed| R["REVIEW"]
+  C -->|Found| E["V2 asks Mistral via Ollama for inputs"]
+  E -->|Failure| R
+  E -->|Proposal| F{"V2 checks inputs against the record"}
+  F -->|Mismatch| R
+  F -->|Match| H["Python calculates the split"]
+  H --> I{"V2 checks the result"}
+  I -->|Invalid| R
+  I -->|Valid| J["COMPLETE"]
+```
+
+### Same decision, different cause
+
+For the same authorized R02 request, predict how many calculator calls should appear before reading the table. Counts describe the synthetic test cases. The last column distinguishes a decision we observed from a trace we still need to verify.
+
+| One change to R02 | Calculator calls | Decision | What explains it |
+|---|---:|---|---|
+| The model connection is refused | 0 | REVIEW | The model span recorded CONNECTION_REFUSED. |
+| The proposal says $8,500 instead of $8,000 | 0 | REVIEW | Input validation stopped the request. Recording RECORD_MISMATCH is still unverified on the practice server. |
+| The calculator returns $1,000 and $7,000 | 1 | REVIEW | The output test rejected the result. The calculator span is still planned. |
+| The correct calculation returns $1,920 and $6,080 | 1 | COMPLETE | The valid-payment test accepted the split. |
+
+**Limit of the current proof.** A mock with only two totals may also fail because intermediate fields are missing. To isolate arithmetic validation, keep the full response shape and vary only the split. Treat this stronger test as proposed until its result is recorded.
+
+**Next integration boundary.** The five-team fork must independently prove its local provider settings, owner-scoped tool access, cited retrieval and team handoffs. The project journal helps a learner resume work. It never supplies customer facts or permissions to the running agent.
+
 ## How a request works
 
 1. V4 supplies an owner-scoped SQLite lookup. V3 checks the session and requested member before invoking the lookup. A guest gets `LOGIN_REQUIRED`. A different member gets `ACCESS_DENIED`. Both produce zero database, model and calculator calls.
@@ -163,6 +226,8 @@ Follow the evidence even if the planned day has passed. The numbers show learnin
 - **Completion.** Eight live checks cover authorized eligibility, owned claim status, provider evidence, a policy citation, a held authorization draft, the combined $15 and Pending answer, missing claim evidence and cross-member denial. Report missing live evidence as open. A practice pass cannot close a live check.
 
 ## Public memory update rule
+
+When the architecture changes, use **Observed** for the limitation and the test that exposed it, **Lesson** for the change and trade-off, **Evidence** for the regression test, and **Next** for the limit still open. Name the component that took on the responsibility. Distinguish a proposal from a change verified on the learner’s machine.
 
 At a break, propose **one** new entry in the exact format below. Use the next consecutive ID and the actual session date. Record what was observed, one reusable lesson, one next action, a stop condition and a short evidence label. If nothing changed, keep the current entry. Give only a draft unless specifically asked to publish.
 
