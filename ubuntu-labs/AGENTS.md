@@ -4,7 +4,7 @@ Use this file with any assistant. Give it the text explicitly if the assistant c
 
 > Resume CSIP from this file. In plain English, tell me what we proved, what is still open and why. Ask me to predict the result, give me one short local check, then wait for my non-sensitive output. At a break, propose the next journal entry.
 
-[Read the architecture history](#how-the-architecture-evolved) · [See where a request stops](#where-the-practice-request-stops)
+[Read the architecture history](#how-the-architecture-evolved) · [See where a request stops](#where-the-practice-request-stops) · [Memory Agent](#memory-agent)
 
 ## Project journal
 
@@ -116,6 +116,12 @@ We built two related exercises. The first taught routing and evidence. The secon
 | 10. Output validation | A mocked calculator returned $1,000 and $7,000. The amounts balanced, but the customer share was wrong. The app initially returned COMPLETE. | Check the calculator result in V2 before releasing it. The lookup and access rules stay in place. | The incorrect response was blocked after one tool call. The valid result passed. The combined regression suite passed 11 tests. J005. |
 | 11. Tracing · Step 16B | A database error, a refused model connection and a rejected input can all end in REVIEW. Which operation stopped the request? | Link each operation to the request trace. Save a safe reason and the actual call count. Keep customer values out of traces. | Database and model failure spans passed. The server test found no input_validation span. Patch verification is open at J007. Calculator tracing follows. |
 
+### Shared task memory
+
+| Stage | Limitation we saw | Design change | Evidence and remaining limit |
+|---|---|---|---|
+| 12. [Memory Agent](#memory-agent) | An old trace cannot authorize a new request. A claim can change while a case is paused. | Save the task reference, recheck access and read current evidence. | The standalone SQLite exercise passed 18 checks in a rehearsal. V4 integration remains open. |
+
 ### Where the practice request stops
 
 V4, V3 and V2 are Python modules inside one practice application. V4 passes a lookup function to V3. That function reads SQLite only when V3 calls it after the access check. Ollama runs Mistral locally. The calculator is a Python function. This path has no live MCP or agent-to-agent call.
@@ -224,6 +230,189 @@ Follow the evidence even if the planned day has passed. The numbers show learnin
 - **Local integration.** Audit model providers, input and output checks, traces, indexing and query embeddings independently before running the fork. Do not assume changing the chat provider changes the other paths. Isolate application dependencies from the host interpreter. Check agent-to-agent delegation separately from MCP tool access.
 - **Evaluation.** Score intent, team, tool, arguments, evidence and final result separately. Test a known structured request with and without routing inference. Measure attempts, time and supported outcomes on identical data. The deployment comparison candidates include local Mistral and DeepSeek, with Bedrock, Gemini, GLM and two further Mistral variants subject to approval and availability.
 - **Completion.** Eight live checks cover authorized eligibility, owned claim status, provider evidence, a policy citation, a held authorization draft, the combined $15 and Pending answer, missing claim evidence and cross-member denial. Report missing live evidence as open. A practice pass cannot close a live check.
+
+## Memory Agent
+
+**Stage 12 · Resume a task safely.** A trace explains an earlier request. It cannot tell us whether the same person may continue today. The Memory Agent saves the unfinished step, checks whether it may resume and asks for fresh evidence. This is a shared application component alongside the five teams. Its first implementation uses Python rules and SQLite. It requires no extra model.
+
+### Two kinds of memory
+
+| Purpose | What it remembers | Who controls the next action |
+|---|---|---|
+| Learning across assistants | This file contains milestones, limitations, design choices, tests and one next step. | The learner reviews a proposed journal entry before saving it. |
+| Continuing a customer task | A private checkpoint contains an opaque owner reference, task ID, case reference, policy revision, expiry and completion flag. | The application rechecks the current session, permissions, policy and case before any claim read. |
+
+**For an assistant acting as a learning partner.** When asked to resume, read the newest journal entry and the relevant architecture decision. Summarize the last verified behavior and remaining uncertainty. Give just one check and wait. When asked to save learning, draft one entry using the public memory update rule. Capture what failed, why the design changed and what the test proved. If nothing changed, keep the last checkpoint. Never treat this journal as a customer record or an approval.
+
+### How the application resumes a claim
+
+A member pauses a follow-up while the claim is Pending. Later the source changes to Paid. The saved task says which claim to check. Only a fresh, authorized read can establish the current status.
+
+```mermaid
+flowchart TD
+  A["Explicit request to resume"] --> B{"Current access allowed?"}
+  B -->|No| C["Stop before recall"]
+  B -->|Yes| D["Memory Agent looks up owner and task"]
+  D --> E{"Same case and policy, unexpired and open?"}
+  E -->|No| F["Stop without a claim read"]
+  E -->|Yes| G["Claims checks access and reads current status"]
+  G --> H{"Evidence valid?"}
+  H -->|No| I["Review and leave task open"]
+  H -->|Yes| J["Mark task complete and return current status"]
+```
+
+**Practice sequence.** In session 3, retry the same save without adding a second row or extending its lifetime. In session 7, check a changed claim with the right owner and deny a different owner. In session 11, reopen the store and test expiry, revocation and repeated resumes. For a future V4 integration, call the memory component after access checks, keep the task ID stable and give each attempt a fresh trace ID. Record safe decision codes and actual read counts only.
+
+**Where this fits in the fork.** The pinned code already defines a [Neo4j checkpoint store](https://github.com/armginfo/multi-agent-AI-system/blob/980d51c5727608f4f7b3da0ca6ad02c684ead690/agents/core/context_graph_store.py) for conversation history and a [Chroma experience store](https://github.com/armginfo/multi-agent-AI-system/blob/980d51c5727608f4f7b3da0ca6ad02c684ead690/databases/chroma_experience_store.py) for planning examples. Neither grants permission. Before integrating, decide where the task checkpoint belongs and verify access at the [Claims read](https://github.com/armginfo/multi-agent-AI-system/blob/980d51c5727608f4f7b3da0ca6ad02c684ead690/agents/teams/claims_services/mcp_tools/mcp_server.py). These references reflect a source review only.
+
+### Optional offline rehearsal
+
+The example below passed 18 checks in an isolated rehearsal. It uses simulated identity, policy, time and claim data. It reopens the same temporary SQLite file with a new handler during one run. The temporary directory is removed at exit. It does not demonstrate authentication, recovery across deployments or exactly-once external actions. Server verification and V4 integration remain open. This exercise does not advance the current journal checkpoint.
+
+<details>
+<summary>Standalone Python exercise and expected result</summary>
+
+Save the Python block as `CSIP-Memory-Agent.py` in a separate practice directory and review it before running. It uses only the standard library.
+
+```bash
+python3 -I -B -S CSIP-Memory-Agent.py
+```
+
+Predict what happens after permission is revoked. The expected result is ACCESS_DENIED with zero claim reads. After permission is restored, the same open task returns COMPLETE Paid with one read. A second resume returns ALREADY_DONE with zero new reads. The run ends with four unique tasks and two completed.
+
+```python
+"""An offline CSIP exercise. It uses only a new, temporary SQLite file."""
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import sqlite3
+
+
+class SyntheticClaims:
+    """The lab supplies trusted session identities and a simulated policy."""
+    def __init__(self):
+        self.grants = {("A", "case1"), ("A", "case2"), ("B", "case2")}
+        self.status = {"case1": "Pending", "case2": "Pending"}
+        self.policy = 1
+        self.reads = 0
+
+    def read(self, owner, case):
+        if (owner, case) not in self.grants:
+            return None
+        self.reads += 1
+        return self.status.get(case)
+
+
+class MemoryAgent:
+    """One allowed task type, a read-only claim status follow-up."""
+    def __init__(self, path, claims):
+        self.path, self.claims = path, claims
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS tasks(
+                owner TEXT, task TEXT, case_ref TEXT, policy INTEGER,
+                expires INTEGER, done INTEGER DEFAULT 0,
+                PRIMARY KEY(owner, task))""")
+
+    def handle(self, action, owner, task, case, now):
+        # In this simulation, owner, now and the opaque references come from
+        # a trusted test harness. Never use model text as a session identity.
+        if action not in ("save", "resume"):
+            return "REVIEW"
+        if not owner:
+            return "LOGIN_REQUIRED"
+        if (owner, case) not in self.claims.grants:
+            return "ACCESS_DENIED"
+
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            key = (owner, task)
+            row = db.execute(
+                "SELECT case_ref, policy, expires, done FROM tasks "
+                "WHERE owner=? AND task=?", key).fetchone()
+            if row is None:
+                if action != "save":
+                    return "NO_TASK"
+                db.execute("INSERT INTO tasks VALUES (?,?,?,?,?,0)",
+                           (*key, case, self.claims.policy, now + 60))
+                return "SAVED"
+
+            saved_case, policy, expires, done = row
+            if case != saved_case or policy != self.claims.policy:
+                return "REVIEW"
+            if now >= expires:
+                return "EXPIRED"
+            if done:
+                return "ALREADY_DONE"
+            if action == "save":
+                return "UNCHANGED"
+
+            # Get evidence again. A saved task does not prove today's status.
+            status = self.claims.read(owner, saved_case)
+            if status not in ("Pending", "Paid"):
+                return "REVIEW"
+            db.execute("UPDATE tasks SET done=1 WHERE owner=? AND task=?", key)
+            return "COMPLETE " + status
+
+
+def exercise(path):
+    claims = SyntheticClaims()
+    agent = MemoryAgent(path, claims)
+    passed = 0
+
+    def check(label, action, expected, task="t1", owner="A", case="case1",
+              now=1, reads=0):
+        nonlocal passed
+        before = claims.reads
+        actual = agent.handle(action, owner, task, case, now)
+        count = claims.reads - before
+        if (actual, count) != (expected, reads):
+            raise AssertionError((label, actual, count, expected, reads))
+        passed += 1
+        print(f"PASS  {label:<23} {actual:<16} claim reads={count}")
+
+    print("Initial synthetic claim status:", claims.status["case1"])
+    check("Pause follow-up", "save", "SAVED", now=0)
+    check("Same task again", "save", "UNCHANGED", now=30)
+    check("Different case, same ID", "save", "REVIEW", case="case2")
+    check("Guest", "resume", "LOGIN_REQUIRED", owner=None)
+    check("Other member", "resume", "ACCESS_DENIED", owner="B")
+    check("Other member's own case", "resume", "NO_TASK", owner="B", case="case2")
+    check("Unknown action", "approve", "REVIEW")
+
+    # Start a fresh handler on the same file. No in-memory task survives.
+    agent = MemoryAgent(path, claims)
+    claims.status["case1"] = "Paid"
+    claims.grants.remove(("A", "case1"))
+    check("Permission revoked", "resume", "ACCESS_DENIED", now=31)
+    claims.grants.add(("A", "case1"))
+    check("Resume after reopen", "resume", "COMPLETE Paid", now=32, reads=1)
+    check("Duplicate resume", "resume", "ALREADY_DONE", now=33)
+
+    check("Pause second task", "save", "SAVED", task="t2", now=40)
+    check("Retry without extension", "save", "UNCHANGED", task="t2", now=90)
+    check("Expiry boundary", "resume", "EXPIRED", task="t2", now=100)
+    check("Pause third task", "save", "SAVED", task="t3", now=101)
+    claims.policy = 2
+    check("Changed policy", "resume", "REVIEW", task="t3", now=102)
+    check("Pause fourth task", "save", "SAVED", task="t4", now=103)
+    claims.status["case1"] = None
+    check("Missing fresh status", "resume", "REVIEW", task="t4", now=104, reads=1)
+    claims.status["case1"] = "Paid"
+    check("Evidence available", "resume", "COMPLETE Paid", task="t4", now=105, reads=1)
+
+    with closing(sqlite3.connect(path)) as db:
+        rows = db.execute("SELECT count(*), sum(done) FROM tasks").fetchone()
+    if rows != (4, 2):
+        raise AssertionError(rows)
+    print(f"{passed} checks passed. Four unique tasks, two completed.")
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory(prefix="csip-memory-demo-") as folder:
+        exercise(Path(folder) / "demo.sqlite")
+```
+
+</details>
 
 ## Public memory update rule
 
